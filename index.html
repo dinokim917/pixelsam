@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>픽셀 삼국 - 일기당천</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Press Start 2P', cursive;
+            background-color: #1a1a1a;
+            color: #fff;
+            margin: 0;
+            overflow: hidden;
+            touch-action: manipulation;
+        }
+        #game-container {
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+        .pixel-art {
+            image-rendering: pixelated;
+        }
+        .shake {
+            animation: shake 0.2s cubic-bezier(.36,.07,.19,.97) both;
+        }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-1px, 0, 0); }
+            20%, 80% { transform: translate3d(2px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+            40%, 60% { transform: translate3d(4px, 0, 0); }
+        }
+        .flash {
+            animation: flash 0.1s;
+        }
+        @keyframes flash {
+            from { background-color: white; }
+            to { background-color: transparent; }
+        }
+        .btn-active:active {
+            transform: scale(0.95);
+            filter: brightness(1.2);
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <!-- UI 레이어 -->
+    <div id="ui-overlay" class="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between z-10">
+        <!-- 상단 정보 -->
+        <div class="flex justify-between items-start">
+            <div id="stat-panel">
+                <div class="text-[10px] mb-1">HP</div>
+                <div class="w-32 h-4 bg-gray-800 border-2 border-white">
+                    <div id="hp-bar" class="h-full bg-red-600 w-full transition-all"></div>
+                </div>
+                <div id="turn-indicator" class="mt-4 text-[12px] text-yellow-400">YOUR TURN</div>
+                <div class="w-32 h-2 bg-gray-800 border border-white mt-1">
+                    <div id="turn-gauge" class="h-full bg-blue-400 w-full transition-all"></div>
+                </div>
+            </div>
+            <div class="text-right">
+                <div id="resource-gold" class="text-[10px] text-yellow-400">GOLD: 0</div>
+                <div id="resource-wood" class="text-[10px] text-orange-200">WOOD: 0</div>
+                <div id="enemy-lv" class="text-[10px] text-red-400 mt-1">ENEMY LV: 1</div>
+            </div>
+        </div>
+
+        <!-- 전투 메시지 및 콤보 -->
+        <div class="text-center">
+            <div id="combo-text" class="text-lg text-white opacity-0">0 COMBO</div>
+            <div id="combat-msg" class="text-sm text-yellow-300 opacity-0 transition-opacity">PERFECT PARRY!</div>
+        </div>
+
+        <!-- 하단 컨트롤 -->
+        <div id="combat-controls" class="flex gap-4 pointer-events-auto mb-8">
+            <button id="btn-weapon" class="flex-1 h-24 bg-blue-700 border-b-8 border-blue-900 rounded-lg btn-active text-[10px]">무기 (A)</button>
+            <button id="btn-kick" class="flex-1 h-24 bg-red-700 border-b-8 border-red-900 rounded-lg btn-active text-[10px]">체술 (B)</button>
+        </div>
+    </div>
+
+    <!-- 성 내부 UI -->
+    <div id="city-ui" class="absolute inset-0 bg-black/90 z-20 hidden flex flex-col items-center justify-center p-6 text-center">
+        <h2 class="text-xl mb-6 text-yellow-400">낙양성 재건</h2>
+        <div class="grid grid-cols-1 gap-4 w-full max-w-sm">
+            <button onclick="upgradeBuilding('tavern')" class="bg-gray-800 p-4 border-2 border-white flex justify-between items-center pointer-events-auto">
+                <span class="text-[10px]">주막 (HP+)</span>
+                <span id="cost-tavern" class="text-[10px] text-yellow-400">50G</span>
+            </button>
+            <button onclick="upgradeBuilding('smithy')" class="bg-gray-800 p-4 border-2 border-white flex justify-between items-center pointer-events-auto">
+                <span class="text-[10px]">대장간 (ATK+)</span>
+                <span id="cost-smithy" class="text-[10px] text-yellow-400">50G</span>
+            </button>
+        </div>
+        <button onclick="toggleCityUI()" class="mt-8 text-xs text-gray-400 pointer-events-auto underline">전투로 돌아가기</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+</div>
+
+<script>
+    // 오디오 시스템
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSfx(type) {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+
+        const now = audioCtx.currentTime;
+
+        switch(type) {
+            case 'weapon':
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(800, now);
+                osc.frequency.exponentialRampToValueAtTime(100, now + 0.1);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(); osc.stop(now + 0.1);
+                break;
+            case 'kick':
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(150, now);
+                osc.frequency.exponentialRampToValueAtTime(40, now + 0.15);
+                gain.gain.setValueAtTime(0.5, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                osc.start(); osc.stop(now + 0.15);
+                break;
+            case 'parry':
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(1200, now);
+                osc.frequency.exponentialRampToValueAtTime(600, now + 0.2);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                osc.start(); osc.stop(now + 0.2);
+                break;
+            case 'hit':
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(100, now);
+                osc.frequency.exponentialRampToValueAtTime(10, now + 0.2);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                osc.start(); osc.stop(now + 0.2);
+                break;
+            case 'win':
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(400, now);
+                osc.frequency.exponentialRampToValueAtTime(800, now + 0.3);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(); osc.stop(now + 0.3);
+                break;
+        }
+    }
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const container = document.getElementById('game-container');
+
+    // 게임 상태
+    const state = {
+        screen: 'combat',
+        turn: 'player', 
+        turnEnergy: 100,
+        time: 0,
+        player: {
+            x: 100, baseX: 100,
+            hp: 100, maxHp: 100,
+            atk: 10, level: 1,
+            state: 'idle', 
+            attackType: 'weapon',
+            combo: 0
+        },
+        enemy: {
+            x: 0, baseX: 0,
+            hp: 80, maxHp: 80,
+            level: 1,
+            state: 'idle',
+            warningColor: 'red',
+            timer: 0,
+            isAlive: true
+        },
+        resources: { gold: 0, wood: 0 },
+        buildings: { tavern: 1, smithy: 1 },
+        particles: []
+    };
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        state.player.baseX = 100;
+        state.enemy.baseX = canvas.width - 150;
+        state.player.x = state.player.baseX;
+        state.enemy.x = state.enemy.baseX;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 입력 처리
+    document.getElementById('btn-weapon').addEventListener('mousedown', () => handleInput('weapon'));
+    document.getElementById('btn-kick').addEventListener('mousedown', () => handleInput('kick'));
+    
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'a') handleInput('weapon');
+        if (e.key === 's') handleInput('kick');
+        if (e.key === 'c') toggleCityUI();
+    });
+
+    function handleInput(type) {
+        if (state.player.hp <= 0 || state.screen !== 'combat' || !state.enemy.isAlive) return;
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        if (state.turn === 'player') {
+            executePlayerAttack(type);
+        } else if (state.turn === 'enemy' && state.enemy.state === 'warning') {
+            executeParryAttempt(type);
+        }
+    }
+
+    // 플레이어 공격 로직
+    function executePlayerAttack(type) {
+        state.player.state = 'attacking';
+        state.player.attackType = type;
+        state.player.combo++;
+        
+        state.player.x = state.enemy.baseX - 60;
+
+        let damage = state.player.atk;
+        if (state.player.combo % 3 === 0) damage *= 1.8;
+
+        state.enemy.hp -= damage;
+        state.turnEnergy -= 12;
+
+        playSfx(type);
+        spawnParticle(state.enemy.x, canvas.height/2 + 20, type === 'kick' ? '#ff4444' : '#4444ff');
+        container.classList.add('shake');
+        
+        updateComboText();
+
+        setTimeout(() => {
+            container.classList.remove('shake');
+            state.player.x = state.player.baseX;
+            state.player.state = 'idle';
+        }, 120);
+
+        if (state.enemy.hp <= 0 && state.enemy.isAlive) {
+            enemyDefeated();
+        } else if (state.turnEnergy <= 0) {
+            switchTurn('enemy');
+        }
+        updateUI();
+    }
+
+    // 패링 시도 로직
+    function executeParryAttempt(type) {
+        const isCorrect = (state.enemy.warningColor === 'red' && type === 'kick') || 
+                          (state.enemy.warningColor === 'blue' && type === 'weapon');
+        
+        if (isCorrect) {
+            state.enemy.state = 'idle';
+            state.enemy.timer = 0;
+            state.enemy.hp -= state.player.atk * 3;
+            showCombatMsg("PERFECT PARRY!");
+            playSfx('parry');
+            spawnParticle(state.enemy.x, canvas.height/2, '#ffff00', 15);
+            container.classList.add('flash');
+            setTimeout(() => container.classList.remove('flash'), 100);
+            
+            if (state.enemy.hp <= 0 && state.enemy.isAlive) {
+                enemyDefeated();
+            } else {
+                switchTurn('player');
+            }
+        } else {
+            // 방어 실패 시 즉시 적군 공격 발동
+            enemyAttackExecution();
+            state.enemy.state = 'idle';
+            state.enemy.timer = 0;
+            showCombatMsg("FAILED!");
+        }
+        updateUI();
+    }
+
+    function switchTurn(target) {
+        if (!state.enemy.isAlive && target === 'enemy') return;
+        
+        state.turn = target;
+        state.turnEnergy = 100;
+        state.player.combo = 0;
+        state.enemy.timer = 0;
+        state.enemy.state = 'idle';
+        state.enemy.x = state.enemy.baseX;
+        
+        const indicator = document.getElementById('turn-indicator');
+        indicator.innerText = target === 'player' ? "YOUR TURN" : "ENEMY TURN";
+        indicator.style.color = target === 'player' ? "#fbbf24" : "#f87171";
+        
+        if (target === 'player') {
+            document.getElementById('combo-text').style.opacity = '0';
+        }
+    }
+
+    function updateComboText() {
+        const combo = document.getElementById('combo-text');
+        combo.innerText = `${state.player.combo} COMBO`;
+        combo.style.opacity = '1';
+        combo.style.transform = 'scale(1.2)';
+        setTimeout(() => combo.style.transform = 'scale(1)', 50);
+    }
+
+    // 적 공격 로직 (플레이어 HP 감소)
+    function enemyAttackExecution() {
+        state.enemy.x = state.player.baseX + 60;
+        
+        // 적 데미지 계산 (적 레벨에 비례)
+        let damage = 10 + (state.enemy.level * 3);
+        state.player.hp -= damage;
+        if (state.player.hp < 0) state.player.hp = 0;
+
+        playSfx('hit');
+        container.classList.add('shake');
+        
+        setTimeout(() => {
+            container.classList.remove('shake');
+            state.enemy.x = state.enemy.baseX;
+        }, 120);
+        
+        if (state.player.hp <= 0) {
+            showCombatMsg("GAME OVER");
+            setTimeout(() => location.reload(), 3000);
+        }
+        updateUI();
+    }
+
+    // 적 처치 및 다음 적 스폰
+    function enemyDefeated() {
+        state.enemy.isAlive = false;
+        state.enemy.hp = 0;
+        playSfx('win');
+        
+        // 보상 획득
+        const goldGain = 20 + (state.enemy.level * 5);
+        state.resources.gold += goldGain;
+        state.resources.wood += 10;
+        
+        showCombatMsg(`DEFEATED! +${goldGain}G`);
+        
+        // 다음 적 스폰 준비
+        setTimeout(() => {
+            state.enemy.level++;
+            state.enemy.maxHp = 80 + (state.enemy.level * 30);
+            state.enemy.hp = state.enemy.maxHp;
+            state.enemy.isAlive = true;
+            state.enemy.state = 'idle';
+            state.enemy.timer = 0;
+            
+            showCombatMsg(`NEW ENEMY LV.${state.enemy.level}`);
+            switchTurn('player');
+            updateUI();
+        }, 1500);
+    }
+
+    function spawnParticle(x, y, color, count = 5) {
+        for(let i=0; i<count; i++) {
+            state.particles.push({
+                x, y,
+                vx: (Math.random() - 0.5) * 15,
+                vy: (Math.random() - 0.5) * 15,
+                life: 1.0, color
+            });
+        }
+    }
+
+    function showCombatMsg(txt) {
+        const msg = document.getElementById('combat-msg');
+        msg.innerText = txt;
+        msg.style.opacity = '1';
+        setTimeout(() => msg.style.opacity = '0', 1000);
+    }
+
+    function updateUI() {
+        document.getElementById('hp-bar').style.width = `${(state.player.hp / state.player.maxHp) * 100}%`;
+        document.getElementById('turn-gauge').style.width = `${state.turnEnergy}%`;
+        document.getElementById('resource-gold').innerText = `GOLD: ${state.resources.gold}`;
+        document.getElementById('resource-wood').innerText = `WOOD: ${state.resources.wood}`;
+        document.getElementById('enemy-lv').innerText = `ENEMY LV: ${state.enemy.level}`;
+        document.getElementById('cost-tavern').innerText = `${state.buildings.tavern * 50}G`;
+        document.getElementById('cost-smithy').innerText = `${state.buildings.smithy * 50}G`;
+    }
+
+    function toggleCityUI() {
+        const ui = document.getElementById('city-ui');
+        ui.classList.toggle('hidden');
+        state.screen = ui.classList.contains('hidden') ? 'combat' : 'city';
+    }
+
+    function upgradeBuilding(type) {
+        const cost = state.buildings[type] * 50;
+        if (state.resources.gold >= cost) {
+            state.resources.gold -= cost;
+            state.buildings[type]++;
+            if (type === 'tavern') { 
+                state.player.maxHp += 30; 
+                state.player.hp = state.player.maxHp; 
+            } else { 
+                state.player.atk += 10; 
+            }
+            updateUI();
+            showCombatMsg("UPGRADED!");
+            playSfx('win');
+        }
+    }
+
+    function update() {
+        state.time++;
+        if (state.screen === 'combat' && state.player.hp > 0 && state.enemy.isAlive) {
+            // 플레이어 턴 에너지 감소 (시간 제한)
+            if (state.turn === 'player') {
+                state.turnEnergy -= 0.15; 
+                if (state.turnEnergy <= 0) {
+                    state.turnEnergy = 0;
+                    switchTurn('enemy');
+                }
+            }
+
+            // 적 턴 AI 로직
+            if (state.turn === 'enemy') {
+                state.enemy.timer++;
+                // 1초 대기 후 공격 전조(Warning) 발생
+                if (state.enemy.timer > 60 && state.enemy.state === 'idle') {
+                    state.enemy.state = 'warning';
+                    state.enemy.warningColor = Math.random() > 0.5 ? 'red' : 'blue';
+                }
+                // 전조 발생 후 일정 시간 내에 대응 못하면 공격 당함
+                if (state.enemy.timer > 110) { 
+                    enemyAttackExecution();
+                    state.enemy.state = 'idle';
+                    state.enemy.timer = 0;
+                    // 한 번 공격당하면 다시 기회를 주거나 턴을 유지함 (여기서는 턴 계속)
+                }
+            }
+
+            state.particles.forEach((p, i) => {
+                p.x += p.vx; p.y += p.vy;
+                p.life -= 0.03;
+                if (p.life <= 0) state.particles.splice(i, 1);
+            });
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const groundY = canvas.height / 2 + 80;
+
+        // 배경 바닥
+        ctx.fillStyle = '#1e1e1e';
+        ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+        
+        // 플레이어 그리기
+        const pX = state.player.x;
+        const pY = groundY - 80;
+        const bob = Math.sin(state.time * 0.1) * 3;
+        
+        if (state.player.hp > 0) {
+            ctx.fillStyle = '#2d5a27';
+            ctx.fillRect(pX, pY + bob, 45, 80 - bob);
+            ctx.fillStyle = '#ffd1a4';
+            ctx.fillRect(pX + 15, pY - 20 + bob, 25, 25);
+            ctx.fillStyle = '#111';
+            ctx.fillRect(pX + 18, pY + 5 + bob, 20, 35);
+
+            // 무기 그리기
+            ctx.strokeStyle = '#ddd';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            if (state.player.state === 'attacking') {
+                if (state.player.attackType === 'weapon') {
+                    ctx.moveTo(pX + 20, pY + 40); ctx.lineTo(pX + 140, pY + 40);
+                } else {
+                    ctx.moveTo(pX + 40, pY + 60); ctx.lineTo(pX + 110, pY + 60);
+                }
+            } else {
+                ctx.moveTo(pX + 10, pY + 80); ctx.lineTo(pX - 20, pY - 40);
+            }
+            ctx.stroke();
+        }
+
+        // 적 그리기
+        if (state.enemy.isAlive) {
+            const eX = state.enemy.x;
+            const eY = groundY - 75;
+            
+            if (state.enemy.state === 'warning') {
+                const glow = state.enemy.warningColor === 'red' ? 'rgba(255, 0, 0, 0.4)' : 'rgba(0, 0, 255, 0.4)';
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(eX + 20, eY + 40, 60 + Math.sin(state.time * 0.2) * 10, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.fillStyle = state.enemy.state === 'warning' ? (state.enemy.warningColor === 'red' ? '#ff4444' : '#4444ff') : '#666';
+            ctx.fillRect(eX, eY, 45, 75);
+            ctx.fillStyle = '#ffd1a4';
+            ctx.fillRect(eX + 15, eY - 20, 25, 25);
+            
+            // 적 HP 바 (머리 위)
+            ctx.fillStyle = '#333';
+            ctx.fillRect(eX - 10, eY - 40, 65, 8);
+            ctx.fillStyle = '#ff0000';
+            ctx.fillRect(eX - 10, eY - 40, 65 * (state.enemy.hp / state.enemy.maxHp), 8);
+        }
+
+        // 파티클
+        state.particles.forEach(p => {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(p.x, p.y, 4, 4);
+        });
+        ctx.globalAlpha = 1.0;
+
+        requestAnimationFrame(() => { update(); draw(); });
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        if (x > canvas.width/2 - 60 && x < canvas.width/2 + 60 && y > 40 && y < 70) toggleCityUI();
+    });
+
+    window.onload = () => { updateUI(); draw(); };
+</script>
+</body>
+</html>
